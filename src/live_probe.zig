@@ -1033,7 +1033,10 @@ pub fn main(init: std.process.Init) !void {
     // strict 的三个来源：`-Dstrict`（由 build.zig 转成 `--strict`）/ 直接运行传参 / env。
     var strict = false;
     {
-        var args_iter = init.minimal.args.iterate();
+        // Windows / WASI 上 `Args.iterate()` 是 `@compileError`，必须走带分配的
+        // `iterateAllocator`（POSIX 上 deinit 是 no-op）。
+        var args_iter = try init.minimal.args.iterateAllocator(alloc);
+        defer args_iter.deinit();
         while (args_iter.next()) |arg| {
             if (isStrictFlag(arg)) strict = true;
         }

@@ -11,7 +11,10 @@ const zwechat = @import("root.zig");
 
 pub fn main(init: std.process.Init) !void {
     const allocator = init.gpa;
-    var args_iter = init.minimal.args.iterate();
+    // Windows / WASI 上 `Args.iterate()` 是 `@compileError`，必须走带分配的
+    // `iterateAllocator`（POSIX 上 deinit 是 no-op）。
+    var args_iter = try init.minimal.args.iterateAllocator(allocator);
+    defer args_iter.deinit();
 
     _ = args_iter.next(); // 跳过程序路径名
 

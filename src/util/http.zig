@@ -57,7 +57,11 @@
 //! - **注入 transport（mock）**：不经过套接字，超时语义不适用（transport 自己
 //!   决定，可自行返回 `error.RequestTimeout`）；
 //! - **`postXMLWithTLS` 的 mTLS 通道**（`util/mtls.zig` → `mtls_openssl.zig`）：
-//!   那条路是 OpenSSL + 裸 socket，不经过 `std.http.Client`，同样不受这里约束。
+//!   那条路是 OpenSSL + 裸 socket，不经过 `std.http.Client`，同样不受这里约束；
+//! - **Windows / WASI 的读超时**：`Io.Threaded` 对 `net_read` + 非空 timeout 返回
+//!   `ConcurrencyUnavailable`（std 标注 TODO：尚未接 overlapped I/O）。本模块退回
+//!   阻塞读——功能保留、超时能力在这两个平台上**静默失效**（与建连超时同口径）；
+//!   相关「读超时」单测在这两个平台上 `SkipZigTest`。
 //!
 //! ## 重定向
 //!
@@ -3596,6 +3600,8 @@ test "HttpClient 超时默认非零（10s / 30s），setTimeouts 可改且 0 = �
 }
 
 test "读超时：对端 accept 后不回包，请求在有界时间内以 ReadTimeout 收场且连接不进池" {
+    // Windows / WASI：`operateTimeout(net_read)` → `ConcurrencyUnavailable`，超时静默失效。
+    if (comptime native_os == .windows or native_os == .wasi) return error.SkipZigTest;
     const allocator = std.testing.allocator;
     var server_threaded: std.Io.Threaded = .init_single_threaded;
     const sio = server_threaded.io();
@@ -3634,6 +3640,8 @@ test "读超时：对端 accept 后不回包，请求在有界时间内以 ReadT
 }
 
 test "读取超时 0 = 不限：延迟 300ms 的应答照常成功；改成 50ms 则 ReadTimeout" {
+    // Windows / WASI：`operateTimeout(net_read)` → `ConcurrencyUnavailable`，超时静默失效。
+    if (comptime native_os == .windows or native_os == .wasi) return error.SkipZigTest;
     const allocator = std.testing.allocator;
     var server_threaded: std.Io.Threaded = .init_single_threaded;
     const sio = server_threaded.io();
@@ -3883,6 +3891,8 @@ test "truncateUtf8 / uriWithoutQuery：摘要按 UTF-8 边界截断、URI 不带
 }
 
 test "读超时：响应头已到、body 停在半路时同样有界返回 ReadTimeout 且连接不进池" {
+    // Windows / WASI：`operateTimeout(net_read)` → `ConcurrencyUnavailable`，超时静默失效。
+    if (comptime native_os == .windows or native_os == .wasi) return error.SkipZigTest;
     // 这条覆盖"响应体读到一半对端不回"的路径：`receiveHead` 已经成功，卡在
     // `readResponseBody` 的那次读上。顺带证明旧实现里
     // `response.bodyErr().?`（对 Content-Length 定界的响应 `body_err` 恒为 null）

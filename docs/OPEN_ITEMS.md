@@ -594,7 +594,8 @@ access_token 中途失效（微信侧提前作废，如被其他实例刷新）�
   [`UPGRADING.md`](UPGRADING.md) 都按此口径标注）。
 - ~~工具链版本记录也不完全一致：CI 钉的是 `0.17.0-dev.1567+f0354179a`~~
   → **已在 v0.4.5 统一为 `0.17.0-dev.2151+2ec5523d5`**（旧版缺 `Type.Struct.field_names` 等，实际编译不过）；
-  **v0.5.2 起统一为 `0.17.0` 正式版**（`net_read` 载荷改为 `Stream.ReadResult`，dev 快照已编译不过）。
+  **v0.5.2 起统一为 `0.17.0` 正式版**（`net_read` 载荷改为 `Stream.ReadResult`，dev 快照已编译不过）；
+  **现统一为 `0.17.1`**（`std.http.Reader.side` 必填；`0.17.0` 已编译不过）。
 
 **缓解**
 - 下游按"源码 > CHANGELOG > `doc/api_guide.md` > `docs/api-reference.md` > README"的
@@ -733,23 +734,36 @@ if (make_step.result_error_bundle.errorMessageCount() > 0 or
 **触发再评估的条件**
 Zig 工具链升级后；或该行**伴随** `zig build test` 退出码非 0（那才代表真实失败）。
 
-## 14. Io 注入尚未全量覆盖 + 读超时是 opt-in
+## 14. Io 注入尚未全量覆盖 + 读超时是 opt-in；Windows 上读/建连超时静默失效
 
 **决策（现状）**
-库代码的 Io 来源已从"直接取全局单例"改为**可注入字段 + `*WithIo` 变体**，但**尚未全量覆盖**，且网络超时默认关闭。
+库代码的 Io 来源已从"直接取全局单例"改为**可注入字段 + `*WithIo` 变体**，但**尚未全量覆盖**，且
+cache 网络超时默认关闭。另：Windows / WASI 上 **读超时与建连超时都静默失效**——这是 std
+`Io.Threaded` 的已知限制，不是本仓疏漏：
+
+- **建连**：`ConnectOptions.timeout` 在 Threaded 上是 `@panic("TODO …")`，本仓退回 POSIX
+  非阻塞 connect + poll；Windows / WASI 没有可移植 poll 路径 → 退化为阻塞 connect。
+- **读**：`batchDrainSubmittedWindows` 对 `net_read` + concurrency 直接
+  `return error.ConcurrencyUnavailable`（注释写着 *TODO integrate with overlapped I/O*）。
+  `util/http.operateWithTimeout` 与 `cache/net.SocketReader` 都把该错误退回阻塞读——
+  **功能保留、超时能力在这两个平台上静默失效**。相关单测 `SkipZigTest`。
 
 **影响**
 - 生产代码**已全部迁完**（`getCurrTS()` / `randomStr()` / `std.Options.debug_io` 仅剩测试块内使用），
   因此"把本库嵌入自定义 Io 宿主"已不再被取时/取随机挡住；剩下的边界见下。
-- 网络超时仍是 **opt-in**：`Options.recv_timeout_ms`（单次读取）与 `Options.connect_timeout_ms`（TCP 握手）
-  **默认都是 0 = 不超时**，即默认配置下"服务端半死/黑洞"仍会阻塞到内核上限。
+- cache 网络超时仍是 **opt-in**：`Options.recv_timeout_ms` / `Options.connect_timeout_ms`
+  **默认都是 0 = 不超时**。
+- **Windows 宿主即使显式设了超时，读/建连也不会被掐断**（直到对端关闭或内核上限）。
+  需要 Windows 上的有界超时，只能等上游 overlapped I/O，或自建 Windows 超时桥（本仓不做）。
 
 **缓解**
 - 新代码一律用注入的 `io` 字段或 `*WithIo` 变体；迁移清单见 `AGENTS.md`「移植备注 · Io 注入惯例」。
-- 需要"客户端超时兜底"的场景显式设 `recv_timeout_ms` 与 `connect_timeout_ms`（超时会丢弃连接、不建连、不进池，避免协议失步）。
+- 需要"客户端超时兜底"的场景显式设超时（POSIX 上超时会丢弃连接、不建连、不进池）。
+- Windows 部署若必须有界：在进程外加超时（supervisor / 反代），不要依赖本仓的超时字段。
 
 **触发再评估的条件**
-需要把本库嵌入 evented/协程运行时；或因"服务端半死"出现过线上挂起事故。
+Zig std 给 Windows `net_read`/`netConnectIp` 接上 overlapped I/O 或可移植超时；
+或需要把本库嵌入 evented/协程运行时；或因"服务端半死"出现过线上挂起事故。
 
 ---
 

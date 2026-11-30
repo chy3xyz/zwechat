@@ -10,10 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **适配 Zig 0.17.1**：`std.http.Reader` 新增必填字段 `side`（`.request` / `.response`）。本仓唯一手写构造点 `util/mtls.parseResponse` 补 `.side = .response`。`build.zig.zon` 的 `.minimum_zig_version` 与 CI 钉版同步升到 `0.17.1`（**`0.17.0` 已编译不过**）。
+- **命令行参数迭代改走 `iterateAllocator`**：`src/main.zig` / `src/live_probe.zig` / `tools/api_surface.zig` 原先用 `Args.iterate()`，在 Windows / WASI 上是 `@compileError`（必须 `initAllocator`）。现统一 `iterateAllocator` + `deinit`（POSIX 上 deinit 是 no-op）。
 
 ### Fixed
 
 - **Darwin 上「SYN 被丢弃」建连超时夹具把 `ECONNRESET` 当成硬失败**：macOS 在 accept 队列满时常见 `ECONNRESET`（不是 Linux 的 SYN 丢弃 / `ECONNREFUSED`）。`http` 夹具的 `rawConnectUntilDeadline` 此前把任何 `SO_ERROR != 0` 都映射成 `ConnectFailed`，`redis`/`memcache` 的 `connectErrno` 也漏了 `CONNRESET`——夹具意图本是「造不出确定性黑洞就跳过」，结果却红。现统一把 `CONNRESET` 与 `CONNREFUSED` 同等视为跳过信号；生产路径的 `http.connectErrno` 另把 `CONNRESET` 映射到 `ConnectionResetByPeer`。
+- **Windows 上 `cache` 读超时被 `ConcurrencyUnavailable` 短路成立刻失败**：`Io.Threaded` 对 `net_read` + 非空 timeout 返回 `ConcurrencyUnavailable`（std TODO：尚未接 overlapped I/O）。`util/http.operateWithTimeout` 早已退回阻塞读，但 `cache/net.SocketReader` 把该错误当成 `ReadFailed` → 设了 `recv_timeout_ms` 的 redis/memcache 在 Windows 上**第一次读就失败**。现对齐 http：退回阻塞读（超时能力在 Windows/WASI 上静默失效，功能保留）。相关「读超时」单测在这两个平台上 `SkipZigTest`（与建连超时同口径）。
 
 ## [0.9.0] — 2026-10-11
 

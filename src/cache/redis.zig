@@ -1851,6 +1851,9 @@ test "redis 主机解析：IPv4/IPv6 字面量、域名与非法输入" {
 }
 
 test "redis 读超时：服务端不回包 → 有界失败、连接被丢弃、下次请求重建" {
+    // Windows / WASI：`operateTimeout(net_read)` → `ConcurrencyUnavailable`（std TODO：
+    // overlapped I/O）。`cache/net.SocketReader` 退回阻塞读后超时静默失效，本用例跳过。
+    if (comptime native_os == .windows or native_os == .wasi) return error.SkipZigTest;
     const allocator = std.testing.allocator;
     const port = try net.findFreePort();
 

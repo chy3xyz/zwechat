@@ -338,7 +338,10 @@ pub fn main(init: std.process.Init) !void {
 
     var root: []const u8 = ".";
     {
-        var args = init.minimal.args.iterate();
+        // Windows / WASI 上 `Args.iterate()` 是 `@compileError`，必须走带分配的
+        // `iterateAllocator`（POSIX 上 deinit 是 no-op）。
+        var args = try init.minimal.args.iterateAllocator(arena);
+        defer args.deinit();
         _ = args.next(); // 跳过程序名
         while (args.next()) |arg| {
             if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {

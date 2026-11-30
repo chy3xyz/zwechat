@@ -68,10 +68,11 @@ pub fn SocketReader(comptime backend: Backend) type {
             const r: *Self = @alignCast(@fieldParentPtr("interface", io_r));
             const dest = limit.slice(try io_w.writableSliceGreedy(1));
             var data = [1][]u8{dest};
-            const result = r.io.operateTimeout(.{ .net_read = .{
+            const op: std.Io.Operation = .{ .net_read = .{
                 .socket_handle = r.stream.socket.handle,
                 .data = &data,
-            } }, r.timeout()) catch |err| switch (err) {
+            } };
+            const result = r.io.operateTimeout(op, r.timeout()) catch |err| switch (err) {
                 error.Timeout => {
                     if (backend == .redis) {
                         std.log.scoped(.zwechat_redis).warn(
@@ -86,6 +87,10 @@ pub fn SocketReader(comptime backend: Backend) type {
                     }
                     return error.ReadFailed;
                 },
+                // Windows Threaded：`net_read` + 非空 timeout → `ConcurrencyUnavailable`
+                // （std 标注 TODO：尚未接 overlapped I/O）。退回阻塞读——丢超时能力，
+                // 不丢功能本身；与 `util/http.operateWithTimeout` 同法。
+                error.ConcurrencyUnavailable => r.io.operate(op) catch return error.ReadFailed,
                 else => return error.ReadFailed,
             };
             // 0.17.0 起 `net_read` 的载荷由 `usize` 变为 `Stream.ReadResult`（含 data_len）。
