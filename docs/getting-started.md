@@ -5,7 +5,7 @@
 ## 1. 准备
 
 ```bash
-zig version  # 应 >= 0.17.0
+zig version  # 应 >= 0.17.1
 ```
 
 ## 2. 添加依赖
@@ -17,7 +17,7 @@ zig version  # 应 >= 0.17.0
     .name = .myapp,
     .version = "0.1.0",
     .fingerprint = <8 字节 hex>,
-    .minimum_zig_version = "0.17.0",
+    .minimum_zig_version = "0.17.1",
     .dependencies = .{
         .zwechat = .{
             .path = "path/to/zwechat",

@@ -5,6 +5,16 @@ All notable changes to `zwechat` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- **适配 Zig 0.17.1**：`std.http.Reader` 新增必填字段 `side`（`.request` / `.response`）。本仓唯一手写构造点 `util/mtls.parseResponse` 补 `.side = .response`。`build.zig.zon` 的 `.minimum_zig_version` 与 CI 钉版同步升到 `0.17.1`（**`0.17.0` 已编译不过**）。
+
+### Fixed
+
+- **Darwin 上「SYN 被丢弃」建连超时夹具把 `ECONNRESET` 当成硬失败**：macOS 在 accept 队列满时常见 `ECONNRESET`（不是 Linux 的 SYN 丢弃 / `ECONNREFUSED`）。`http` 夹具的 `rawConnectUntilDeadline` 此前把任何 `SO_ERROR != 0` 都映射成 `ConnectFailed`，`redis`/`memcache` 的 `connectErrno` 也漏了 `CONNRESET`——夹具意图本是「造不出确定性黑洞就跳过」，结果却红。现统一把 `CONNRESET` 与 `CONNREFUSED` 同等视为跳过信号；生产路径的 `http.connectErrno` 另把 `CONNRESET` 映射到 `ConnectionResetByPeer`。
+
 ## [0.9.0] — 2026-10-11
 
 ### Fixed

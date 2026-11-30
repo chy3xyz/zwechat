@@ -948,6 +948,9 @@ fn sysFcntlCall(fd: posix.fd_t, cmd: i32, arg: u32) @typeInfo(@TypeOf(posix.syst
 fn connectErrno(e: posix.E) ConnectError {
     return switch (e) {
         .CONNREFUSED => error.ConnectionRefused,
+        // Darwin 在 accept 队列满时常见 `ECONNRESET`；`makeStalledTarget` 把它与
+        // `CONNREFUSED` 同等视为「造不出确定性黑洞 → 跳过」。
+        .CONNRESET => error.ConnectionRefused,
         .HOSTUNREACH => error.HostUnreachable,
         .NETUNREACH => error.NetworkUnreachable,
         .ADDRNOTAVAIL => error.AddressUnavailable,

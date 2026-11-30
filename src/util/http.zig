@@ -1460,6 +1460,7 @@ fn sysFcntlCall(fd: posix.fd_t, cmd: i32, arg: u32) @typeInfo(@TypeOf(posix.syst
 fn connectErrno(e: posix.E) std.Io.net.IpAddress.ConnectError {
     return switch (e) {
         .CONNREFUSED => error.ConnectionRefused,
+        .CONNRESET => error.ConnectionResetByPeer,
         .HOSTUNREACH => error.HostUnreachable,
         .NETUNREACH => error.NetworkUnreachable,
         .ADDRNOTAVAIL => error.AddressUnavailable,
@@ -3524,7 +3525,15 @@ fn rawConnectUntilDeadline(
     if ((try posix.poll(&fds, deadline_ms)) == 0) return error.Timeout;
     // poll 说"可写"只代表结果已到：真正的 errno 只在 `SO_ERROR` 里。
     const so_error = getSockError(fd) catch return error.ConnectFailed;
-    if (so_error != 0) return error.ConnectFailed;
+    if (so_error != 0) {
+        // Darwin 在 accept 队列满时常见 `ECONNRESET`（不是 Linux 的 SYN 丢弃 /
+        // `ECONNREFUSED`）；对夹具而言同属「造不出确定性黑洞 → 跳过」。
+        const e: posix.E = @fromBackingInt(@intCast(so_error));
+        return switch (e) {
+            .CONNREFUSED, .CONNRESET => error.ConnectionRefused,
+            else => error.ConnectFailed,
+        };
+    }
     return sock;
 }
 

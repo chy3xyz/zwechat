@@ -173,6 +173,9 @@ pub fn parseResponse(allocator: std.mem.Allocator, raw: []const u8) !Response {
         .interface = undefined,
         .state = .ready,
         .max_head_len = max_head_bytes,
+        // 0.17.1：`http.Reader` 新增必填 `side`，区分请求/响应无 Content-Length 时的定界语义
+        // （response → connection-close 读到 EOF；request → 空 body）。本函数解析服务端响应。
+        .side = .response,
     };
 
     const head_bytes = reader.receiveHead() catch return error.InvalidResponse;

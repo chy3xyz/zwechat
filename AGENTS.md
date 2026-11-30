@@ -2,7 +2,7 @@
 
 `zwechat` 是使用 Zig 语言重写/移植 [`silenceper/wechat`](https://github.com/silenceper/wechat) v2 这套 Go 微信开放接口 SDK，提供微信公众号、小程序、小游戏、微信支付、开放平台、企业微信、智能对话等能力。
 
-> ✅ **当前状态**：`zig 0.17.0`（正式版）。`zig build` / `zig build test` / `zig build run` 全部通过，**1408 个内联单元测试全部通过且零内存泄漏**。
+> ✅ **当前状态**：`zig 0.17.1`（正式版）。`zig build` / `zig build test` / `zig build run` 全部通过，**1408 个内联单元测试全部通过且零内存泄漏**。
 >
 > 目录包括：
 > - `_ref/wechat/` — 完整克隆的 Go 参考实现（`silenceper/wechat/v2`，Apache-2.0），作为移植依据（**只读**）。
@@ -35,7 +35,7 @@
 
 | 项 | 取值 |
 |---|---|
-| 语言 | Zig `0.17.0`（正式版；参考同 workspace 下 `zigmodu`） |
+| 语言 | Zig `0.17.1`（正式版；参考同 workspace 下 `zigmodu`） |
 | 构建系统 | 原生 `zig build`（`build.zig` + `build.zig.zon`） |
 | 许可证 | Apache License 2.0（与上游参考保持一致，保留 `_ref/wechat/LICENSE`） |
 | 运行目标 | 静态库 + 可执行示例 |
@@ -142,7 +142,7 @@ zig build test
 .{
     .name = .zwechat,
     .version = "0.0.0",
-    .minimum_zig_version = "0.17.0",
+    .minimum_zig_version = "0.17.1",
     .fingerprint = <8 字节 hex>,
     .dependencies = .{},
     .paths = .{ "build.zig", "build.zig.zon", "src" },
@@ -387,7 +387,8 @@ const oa = wc.getOfficialAccount(cfg);
 - **不要比较 `Allocator.ptr`**：`std/mem/Allocator.zig` 明确写"该字段可能是 `undefined`，任何比较都可能导致非法行为"（`page_allocator`/`smp_allocator`/`c_allocator` 都如此）。判断"同一个 allocator"用 `vtable`（对可命名的无状态单例足够），`util/http.zig` 的 `sameAllocator` 已是三级判定并文档化了 best-effort 限制。**测试里尤其别用"`page_allocator` 与 `testing.allocator` 天然不同"来构造"不一致的 allocator"**——该结论随优化模式翻转。
 - **测试必须在四种优化模式下都过**（Debug/ReleaseSafe/ReleaseFast/ReleaseSmall）：`ReleaseFast` 下 `page_allocator.ptr` 是 `null`、`@intFromPtr(&局部变量)` 会折叠成无意义值；指针同一性断言用 `a.ctx == &ctx`，不要用 `@intFromPtr`（仅"同一对象内偏移量"是正当用法，如 fuzz 里的切片包含性检查）。新增/改测试后建议跑一遍四模式。
 - **`nonce_str` 用 `io.random`（不要再回到时钟播种）**：0.17 下 macOS real clock 只有 1µs 粒度，时间戳播种会让优化构建里同微秒的两次调用产出相同 nonce（实测 2000 次里 1764 次碰撞）。测试若要"可复现"，给注入的 Io 覆写 vtable 的 `random`（注意拒绝采样的坑：`random` 恒定返回过小值会让 `intRangeAtMost` 死循环，用 `0xAB` 这类值）。
-- **Zig 0.17.0 正式版适配（v0.5.2）**：`Io.Operation` 的 `net_read` 载荷由 `usize` 变为 `Stream.ReadResult`（取 `.data_len`）；**`Stream.read` 在 0.17.0 下无法实例化**（其内部以 `const rc, _ =` 解构具名结构体，Zig 不支持），需要直读 socket 时用 `io.operate(.{ .net_read = … })` 或 `stream.readWithControl(...)`（返回 `ReadResult`）。因此本仓**要求 `0.17.0` 正式版或更新**——更早的 dev 快照（如 `0.17.0-dev.2151`）已编译不过；CI 已钉 `0.17.0` 并从 `ziglang.org/download/0.17.0/` 下载。
+- **Zig 0.17.0 正式版适配（v0.5.2）**：`Io.Operation` 的 `net_read` 载荷由 `usize` 变为 `Stream.ReadResult`（取 `.data_len`）；**`Stream.read` 在 0.17.0 下无法实例化**（其内部以 `const rc, _ =` 解构具名结构体，Zig 不支持），需要直读 socket 时用 `io.operate(.{ .net_read = … })` 或 `stream.readWithControl(...)`（返回 `ReadResult`）。因此本仓曾要求 `0.17.0` 正式版或更新——更早的 dev 快照（如 `0.17.0-dev.2151`）已编译不过。
+- **Zig 0.17.1 适配**：0.17.1 给 `std.http.Reader` 加了必填字段 `side`（`.request` / `.response`），用于无 Content-Length 时区分定界语义。本仓唯一手写构造点 `util/mtls.parseResponse` 已补 `.side = .response`。因此本仓**要求 `0.17.1` 或更新**——`0.17.0` 已编译不过；CI 已钉 `0.17.1` 并从 `ziglang.org/download/0.17.1/` 下载。
 - **默认 Io 用 `util/default_io.zig`，不要用 std 的全局单例**：`std.Io.Threaded.global_single_threaded` 与 `std.Options.debug_io` 指向**同一个非线程安全实例**，而 test runner 拿它承载 stdio 协议；库代码一律用 `default_io.io()`（懒初始化、进程级、永不 deinit）。测试块内用 `std.testing.io`。新增需要 io 的模块时沿用"可注入 `io` 字段、默认 `default_io.io()`"的写法。
 - **`zig build test` 的 `failed command: …--listen=-` 是工具链展示口径，不是测试失败**（根因已查明）：`Maker.zig:2698` 的注释写着 *"No matter the result, we want to display error/warning messages"* ——**只要该步骤产生了任何 stderr**（本仓测试会写约 102 KB 的 `std.log.warn`）就会走"错误/警告渲染"路径并**无条件**打印该行（`:3198`）。因此：缓存命中时没有该行、`live-probe-test`（不写 stderr）也没有；汇总始终是 `N/N tests passed` + `test success`、退出码 0。**判据看 `--summary all` 与退出码**；需要干净输出时直接跑 `.zig-cache/o/*/test`。详见 `docs/OPEN_ITEMS.md` 第 13 条。
 - **手写假 server 的端口约定**：测试用假 server **不要**用 `reuse_address = true` —— POSIX 上它同时打开 `SO_REUSEPORT`，会让**多个测试进程**绑定同一端口、内核把连接分摊给它们，导致某个假 server 的 `accept` 永远等不到请求、`defer join()` 永久挂住（实测挂死 14 分钟）。`util/http.zig` 的 `listenLocal` 已明确用 `reuse_address = false` + 端口递增。
