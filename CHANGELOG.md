@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.1] — 2026-12-01
+
 ### Changed
 
 - **适配 Zig 0.17.1**：`std.http.Reader` 新增必填字段 `side`（`.request` / `.response`）。本仓唯一手写构造点 `util/mtls.parseResponse` 补 `.side = .response`。`build.zig.zon` 的 `.minimum_zig_version` 与 CI 钉版同步升到 `0.17.1`（**`0.17.0` 已编译不过**）。
@@ -568,7 +570,8 @@ N/A。
 - **0.x**：初始开发版本，API 可能不兼容。
 - **1.0**：计划完成 RSA / PKCS#12 完整实现、work.jsapi 完整 wire 后发布。
 
-[Unreleased]: https://github.com/chy3xyz/zwechat/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/chy3xyz/zwechat/compare/v0.9.1...HEAD
+[0.9.1]: https://github.com/chy3xyz/zwechat/releases/tag/v0.9.1
 [0.9.0]: https://github.com/chy3xyz/zwechat/releases/tag/v0.9.0
 [0.8.0]: https://github.com/chy3xyz/zwechat/releases/tag/v0.8.0
 [0.7.0]: https://github.com/chy3xyz/zwechat/releases/tag/v0.7.0

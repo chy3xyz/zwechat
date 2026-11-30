@@ -41,6 +41,38 @@ Zig 是编译期检查语言，**签名变更全部会变成编译错误**，编
 
 ## 1. 版本升级速查
 
+### 1.0.6 v0.9.0 → v0.9.1（**工具链 bump；公开 API 无破坏**）
+
+这一版主要是**适配 Zig 0.17.1**，并修掉 Windows / Darwin 上几处超时相关缺陷。
+公开符号没有删除或改名。
+
+#### ① 必须使用 Zig ≥ 0.17.1
+
+`build.zig.zon` 的 `.minimum_zig_version = "0.17.1"`，CI 钉 `0.17.1`。
+0.17.1 给 `std.http.Reader` 加了必填字段 `side`；本仓 `util/mtls.parseResponse`
+已补 `.side = .response`，因此 **`0.17.0` 已编译不过本仓库**。
+
+```bash
+zig version  # 应 >= 0.17.1
+```
+
+#### ② Windows 上 `recv_timeout_ms` 行为变化（更正确，但仍无真正超时）
+
+此前 `cache/net.SocketReader` 把 std 的 `ConcurrencyUnavailable` 当成读失败 ——
+在 Windows 上**只要设了 `recv_timeout_ms`，第一次读就会立刻 `StorageError`**。
+现对齐 `util/http`：退回阻塞读。结果是：
+
+- 功能恢复（不会立刻失败）；
+- **超时能力在 Windows / WASI 上仍然静默失效**（std `Io.Threaded` 尚未接
+  overlapped I/O；建连超时同口径）。需要有界超时请在进程外加 supervisor / 反代。
+
+详见 [`OPEN_ITEMS.md` 第 14 条](OPEN_ITEMS.md)。
+
+#### ③ 其它修复（对使用方无感）
+
+- Darwin 建连超时夹具把 backlog 满时的 `ECONNRESET` 与 `ECONNREFUSED` 同等视为跳过；
+- CLI / 工具入口统一 `Args.iterateAllocator`（Windows 上裸 `iterate()` 是 `@compileError`）。
+
 ### 1.0.5 v0.8.0 → v0.9.0（**纯新增，默认行为不变**）
 
 这一版**没有删除或改名任何公开符号，也没有改变任何默认行为** —— 升级通常**一行都不用改**。
