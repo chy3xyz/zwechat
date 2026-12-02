@@ -827,6 +827,39 @@ Zig std 给 Windows `net_read`/`netConnectIp` 接上 overlapped I/O 或可移植
 
 ---
 
+## 17. ~~`std.http.Client` 连接池会捞到已关闭的 keep-alive 连接~~（**已缓解**：连接类错误自动重试一次）
+
+**决策（曾）**
+线程局部 `HttpClient` 持有 `std.http.Client` 连接池；`findConnection` 只按
+host/port/protocol 取空闲连接，**不做存活探测**。微信侧空闲超时关连接后，
+下次请求会拿到死连接。
+
+**影响（曾）**
+偶发 `HttpConnectionClosing` / `WriteFailed` / `ConnectionResetByPeer`，
+业务层看起来像「随机网络失败」；自建短寿命 `HttpClient` 可规避但失去池化收益。
+
+**缓解（现）**
+`util/http.zig` 的 `requestWithHeaders` / `followRedirectInto` 对
+`isRetriableConnectionError`（`HttpConnectionClosing` / `WriteFailed` /
+`ConnectionResetByPeer` / `BrokenPipe`）**自动换连重试一次**；失败路径上
+`Request.deinit` 因 `closing=true` 销毁连接，不会再进池。只重试一次——
+第二次仍失败原样上抛。`ReadTimeout` / `ConnectTimeout` / 业务 `HttpStatusNotOk`
+/ 可能已到对端的 `ReadFailed` **不重试**（防双写）。FakeServer 夹具钉住
+`get` 与 `getFollowRedirect`。
+
+**仍未做 / 触发再评估**
+- 主动空闲探测（TCP keepalive / PING）——std 池不暴露钩子，成本高；
+- POST 在「写成功、读头前对端 RST」边缘仍可能双写（刻意不重试 `ReadFailed`）；
+若线上仍见偶发连接类失败且日志无「自动重试一次」warn，再评估是否扩大错误集
+或做短寿命 Client 旁路。
+
+自查：
+```bash
+grep -n "isRetriableConnectionError\|自动重试一次" src/util/http.zig
+```
+
+---
+
 ## 复核方法
 
 本文所有位置均可就地验证，例如：

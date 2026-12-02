@@ -41,6 +41,14 @@ Zig 是编译期检查语言，**签名变更全部会变成编译错误**，编
 
 ## 1. 版本升级速查
 
+### 1.0.7 v0.9.1 → v0.9.2（**HTTP keep-alive 死连接自动重试；公开 API 无破坏**）
+
+线程局部 `HttpClient` 连接池在微信侧先关空闲 keep-alive 后，下次请求会踩到死连接
+（`HttpConnectionClosing` / `WriteFailed` 等）。现 `requestWithHeaders` /
+`followRedirectInto` 对连接类错误**自动换连重试一次**；公开符号无删除或改名，
+下游通常**一行都不用改**。不要再为规避此问题而每次新建短寿命 `HttpClient`
+（会丢掉池化收益）。详见 [`OPEN_ITEMS.md` 第 17 条](OPEN_ITEMS.md)。
+
 ### 1.0.6 v0.9.0 → v0.9.1（**工具链 bump；公开 API 无破坏**）
 
 这一版主要是**适配 Zig 0.17.1**，并修掉 Windows / Darwin 上几处超时相关缺陷。

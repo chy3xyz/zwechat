@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.2] — 2026-12-02
+
+### Fixed
+
+- **HTTP keep-alive 空闲连接被对端关闭后自动换连重试一次**：`std.http.Client.findConnection` 不做存活探测，成功回池后对端（微信）先关连接时，下次请求会踩到死连接（`HttpConnectionClosing` / `WriteFailed` / `ConnectionResetByPeer` / `BrokenPipe`）。`requestWithHeaders` 与 `followRedirectInto` 现对这类错误自动重试一次（失败连接因 `closing=true` 已销毁，不会再进池）；`ReadTimeout` / `ConnectTimeout` / `HttpStatusNotOk` / `ReadFailed` 不重试。附 FakeServer 真机夹具钉住 `get` / `getFollowRedirect` 两条路径。
+
 ## [0.9.1] — 2026-12-01
 
 ### Changed
@@ -570,7 +576,8 @@ N/A。
 - **0.x**：初始开发版本，API 可能不兼容。
 - **1.0**：计划完成 RSA / PKCS#12 完整实现、work.jsapi 完整 wire 后发布。
 
-[Unreleased]: https://github.com/chy3xyz/zwechat/compare/v0.9.1...HEAD
+[Unreleased]: https://github.com/chy3xyz/zwechat/compare/v0.9.2...HEAD
+[0.9.2]: https://github.com/chy3xyz/zwechat/releases/tag/v0.9.2
 [0.9.1]: https://github.com/chy3xyz/zwechat/releases/tag/v0.9.1
 [0.9.0]: https://github.com/chy3xyz/zwechat/releases/tag/v0.9.0
 [0.8.0]: https://github.com/chy3xyz/zwechat/releases/tag/v0.8.0

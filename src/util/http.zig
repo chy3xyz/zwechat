@@ -63,6 +63,16 @@
 //!   阻塞读——功能保留、超时能力在这两个平台上**静默失效**（与建连超时同口径）；
 //!   相关「读超时」单测在这两个平台上 `SkipZigTest`。
 //!
+//! ## Keep-alive 空闲连接失效（自动重试一次）
+//!
+//! `std.http.Client.findConnection` 只按 host/port/protocol 从空闲表取连接，**不做
+//! 存活探测**。成功 keep-alive 回池后，若对端（微信）先关了空闲连接，下次请求会
+//! 拿到死连接 → `HttpConnectionClosing` / `WriteFailed` / `ConnectionResetByPeer`
+//! 等。本模块在 `requestWithHeaders` / `followRedirectInto` 对这类错误**自动换连
+//! 重试一次**（失败的连接在 `Request.deinit` 时已因 `closing=true` 被销毁，不会
+//! 再进池）。**只重试一次**——第二次仍失败说明问题不在池，原样上抛；`ReadTimeout`
+//! / `ConnectTimeout` / 业务层 `HttpStatusNotOk` 不重试。
+//!
 //! ## 重定向
 //!
 //! 重定向交给 `std.http.Client`（`Request.RedirectBehavior.init(n)`）：跳数记账、
@@ -767,6 +777,9 @@ pub const HttpClient = struct {
     /// 超时：真实网络路径受 `connect_timeout_ms` / `read_timeout_ms` 约束，
     /// 到点分别返回 `error.ConnectTimeout` / `error.ReadTimeout`（见模块头
     /// 「超时」小节）；注入 transport 时整段都不经过套接字，二者不适用。
+    ///
+    /// Keep-alive 空闲连接被对端关闭时（`findConnection` 不做存活探测），本方法
+    /// 对连接类错误**自动换连重试一次**（见模块头「Keep-alive 空闲连接失效」）。
     pub fn requestWithHeaders(
         self: *HttpClient,
         method: std.http.Method,
@@ -778,11 +791,30 @@ pub const HttpClient = struct {
         const effective_uri = applyUriModifier(uri);
         try validateHeaders(headers);
 
-        // mock：不经过套接字，不装超时 Io、也不进入超时作用域。
+        // mock：不经过套接字，无连接池，也不进重试环。
         if (try self.dispatchTransport(effective_uri, method, payload, content_type, headers)) |body| {
             return .{ .status = .ok, .body = try self.checkTransportBody(body) };
         }
 
+        return self.requestWithHeadersNetwork(method, effective_uri, payload, content_type, headers) catch |err| {
+            if (!isRetriableConnectionError(err)) return err;
+            std.log.scoped(.zwechat_http).warn(
+                "HTTP 连接失效（可能是 keep-alive 空闲连接被对端关闭），自动重试一次：{s} {s}",
+                .{ @errorName(err), effective_uri },
+            );
+            return self.requestWithHeadersNetwork(method, effective_uri, payload, content_type, headers);
+        };
+    }
+
+    /// `requestWithHeaders` 的真实网络路径（单次尝试，不含 mock / 重试）。
+    fn requestWithHeadersNetwork(
+        self: *HttpClient,
+        method: std.http.Method,
+        effective_uri: []const u8,
+        payload: []const u8,
+        content_type: ?[]const u8,
+        headers: []const std.http.Header,
+    ) !HttpResponse {
         const timed = try beginTimedRequest(self);
 
         const parsed = std.Uri.parse(effective_uri) catch return error.InvalidUri;
@@ -920,6 +952,8 @@ pub const HttpClient = struct {
     /// 超时：真实网络路径受 `connect_timeout_ms` / `read_timeout_ms` 约束（含
     /// 重定向到别的域时 std 新建的那条连接），到点分别返回 `error.ConnectTimeout`
     /// / `error.ReadTimeout`。
+    ///
+    /// Keep-alive 空闲连接失效时自动换连重试一次（与 `requestWithHeaders` 同口径）。
     fn followRedirectInto(self: *HttpClient, uri: []const u8, max_redirects: u16, sink: anytype) !u64 {
         const effective_uri = applyUriModifier(uri);
 
@@ -933,6 +967,18 @@ pub const HttpClient = struct {
             return body.len;
         }
 
+        return self.followRedirectIntoNetwork(effective_uri, max_redirects, sink) catch |err| {
+            if (!isRetriableConnectionError(err)) return err;
+            std.log.scoped(.zwechat_http).warn(
+                "HTTP 连接失效（可能是 keep-alive 空闲连接被对端关闭），自动重试一次：{s} {s}",
+                .{ @errorName(err), effective_uri },
+            );
+            return self.followRedirectIntoNetwork(effective_uri, max_redirects, sink);
+        };
+    }
+
+    /// `followRedirectInto` 的真实网络路径（单次尝试，不含 mock / 重试）。
+    fn followRedirectIntoNetwork(self: *HttpClient, effective_uri: []const u8, max_redirects: u16, sink: anytype) !u64 {
         const timed = try beginTimedRequest(self);
 
         const parsed = std.Uri.parse(effective_uri) catch return error.InvalidUri;
@@ -977,6 +1023,26 @@ pub const HttpClient = struct {
         return written;
     }
 };
+
+/// 是否像「从连接池拿到的 keep-alive 空闲连接已被对端关闭」。
+///
+/// - `HttpConnectionClosing`：读头时 0 字节 EOF（std 明确写着 keep-alive 最终关闭）；
+/// - `ConnectionResetByPeer` / `BrokenPipe`：写/读时对端 RST；
+/// - `WriteFailed`：写请求到死连接时 std 常只上抛这个名字（底层 errno 在
+///   `Connection.getWriteError`，此处拿不到已释放的 connection）。
+///
+/// **不**含 `ReadTimeout` / `ConnectTimeout` / `HttpStatusNotOk` / `ReadFailed`：
+/// 后两者可能已在对端开始处理后发生，盲目重试有双写风险。
+fn isRetriableConnectionError(err: anyerror) bool {
+    return switch (err) {
+        error.HttpConnectionClosing,
+        error.ConnectionResetByPeer,
+        error.BrokenPipe,
+        error.WriteFailed,
+        => true,
+        else => false,
+    };
+}
 
 /// 重定向过程中可能出现的错误：std 的错误名 + 本模块对外沿用的旧名字 + 本模块
 /// 新增的两个超时名（`ConnectTimeout` / `ReadTimeout`，见模块头「超时」小节）。
@@ -2143,6 +2209,116 @@ fn unblockAccept(io: std.Io, port: u16) void {
     } };
     var stream = addr.connect(io, .{ .mode = .stream }) catch return;
     stream.close(io);
+}
+
+test "isRetriableConnectionError 只覆盖连接类错误" {
+    try std.testing.expect(isRetriableConnectionError(error.HttpConnectionClosing));
+    try std.testing.expect(isRetriableConnectionError(error.WriteFailed));
+    try std.testing.expect(isRetriableConnectionError(error.ConnectionResetByPeer));
+    try std.testing.expect(isRetriableConnectionError(error.BrokenPipe));
+    try std.testing.expect(!isRetriableConnectionError(error.ReadTimeout));
+    try std.testing.expect(!isRetriableConnectionError(error.ConnectTimeout));
+    try std.testing.expect(!isRetriableConnectionError(error.HttpStatusNotOk));
+    try std.testing.expect(!isRetriableConnectionError(error.ReadFailed));
+    try std.testing.expect(!isRetriableConnectionError(error.OutOfMemory));
+}
+
+test "keep-alive 空闲连接被对端关闭后 get 自动重试一次" {
+    const allocator = std.testing.allocator;
+    var server_threaded: std.Io.Threaded = .init_single_threaded;
+    const sio = server_threaded.io();
+    const bound = try listenLocal(sio);
+    var server = bound.server;
+    defer server.deinit(sio);
+
+    var hits = std.atomic.Value(u32).init(0);
+    var capture: [512]u8 = undefined;
+    var capture_len: usize = 0;
+
+    // 第一次响应标 keep-alive：客户端会把连接放回池。
+    // FakeServer 写完即 close——模拟「对端先关空闲连接」。
+    // 第二次 get：池里死连接失败 → 自动换连重试 → 新连接拿 second。
+    // 失败的那次不会触发新 accept，所以 hits 仍为 2。
+    const responses = [_][]const u8{
+        "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: keep-alive\r\n\r\nfirst",
+        "HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: keep-alive\r\n\r\nsecond",
+    };
+    const state = FakeServerState{
+        .io = sio,
+        .server = &server,
+        .responses = &responses,
+        .hits = &hits,
+        .capture = &capture,
+        .capture_len = &capture_len,
+    };
+    const t = try std.Thread.spawn(.{}, FakeServerState.run, .{&state});
+    defer t.join();
+
+    var client = HttpClient.init(allocator);
+    defer client.deinit();
+
+    const uri = try allocator.print("http://127.0.0.1:{d}/api", .{bound.port});
+    defer allocator.free(uri);
+
+    const body1 = try client.get(uri);
+    defer allocator.free(body1);
+    try std.testing.expectEqualStrings("first", body1);
+    // keep-alive 成功回池，供第二次请求踩到死连接。
+    try std.testing.expectEqual(@as(usize, 1), client.inner.connection_pool.free_len);
+
+    // 给对端 close 一点时间落到本端（localhost 通常立刻，慢 CI 留余量）。
+    std.Io.sleep(std.testing.io, std.Io.Duration.fromMilliseconds(50), .awake) catch {};
+
+    const body2 = try client.get(uri);
+    defer allocator.free(body2);
+    try std.testing.expectEqualStrings("second", body2);
+    try std.testing.expectEqual(@as(u32, 2), hits.load(.seq_cst));
+}
+
+test "keep-alive 空闲连接被对端关闭后 getFollowRedirect 自动重试一次" {
+    const allocator = std.testing.allocator;
+    var server_threaded: std.Io.Threaded = .init_single_threaded;
+    const sio = server_threaded.io();
+    const bound = try listenLocal(sio);
+    var server = bound.server;
+    defer server.deinit(sio);
+
+    var hits = std.atomic.Value(u32).init(0);
+    var capture: [512]u8 = undefined;
+    var capture_len: usize = 0;
+
+    const responses = [_][]const u8{
+        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 5\r\nConnection: keep-alive\r\n\r\nfirst",
+        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 6\r\nConnection: keep-alive\r\n\r\nsecond",
+    };
+    const state = FakeServerState{
+        .io = sio,
+        .server = &server,
+        .responses = &responses,
+        .hits = &hits,
+        .capture = &capture,
+        .capture_len = &capture_len,
+    };
+    const t = try std.Thread.spawn(.{}, FakeServerState.run, .{&state});
+    defer t.join();
+
+    var client = HttpClient.init(allocator);
+    defer client.deinit();
+
+    const uri = try allocator.print("http://127.0.0.1:{d}/media", .{bound.port});
+    defer allocator.free(uri);
+
+    const body1 = try client.getFollowRedirect(uri);
+    defer allocator.free(body1);
+    try std.testing.expectEqualStrings("first", body1);
+    try std.testing.expectEqual(@as(usize, 1), client.inner.connection_pool.free_len);
+
+    std.Io.sleep(std.testing.io, std.Io.Duration.fromMilliseconds(50), .awake) catch {};
+
+    const body2 = try client.getFollowRedirect(uri);
+    defer allocator.free(body2);
+    try std.testing.expectEqualStrings("second", body2);
+    try std.testing.expectEqual(@as(u32, 2), hits.load(.seq_cst));
 }
 
 test "getFollowRedirect 跟随 302 拿到最终内容且请求了第二个 URL" {
