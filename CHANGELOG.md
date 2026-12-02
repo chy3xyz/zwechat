@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.4] — 2026-12-02
+
+### Fixed
+
+- **跨请求内部结构改用进程级分配器**：`inner`（连接池 / TLS 缓冲 / 请求响应头）与超时状态  `TimeoutState` 原来跟调用方传入的 allocator 走，而调用方常传**请求级 arena**；请求结束  arena 释放后，同线程第二次请求会在这块已释放内存上分配，表现为 `std.http.Client` 内部  读到 `0x5555…` 毒值（`findConnection` 的 `connection.protocol` segfault、  `Io.Clock.real.now(io)` bus error）。现内部结构统一用 `stable_allocator`；  响应体仍按调用方 allocator 分配并由调用方释放。
+
+- **`getDefaultClient` 懒初始化不再复用失效 allocator**：allocator 变化时只切换  「响应体分配器」（`client.allocator`），不重建实例、不触碰连接池；严格模式  （`initDefaultClient`）仍按原契约 `@panic`。附回归用例。
+
+
 ## [0.9.2] — 2026-12-02
 
 ### Fixed

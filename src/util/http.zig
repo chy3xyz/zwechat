@@ -306,10 +306,17 @@ pub fn initDefaultClient(allocator: std.mem.Allocator) !void {
 /// 释放内部连接池等资源。
 pub fn getDefaultClient(allocator: std.mem.Allocator) *HttpClient {
     if (default_client) |*state| {
-        if (!sameAllocator(state.allocator, allocator) and state.strict) {
-            @panic("util.http.getDefaultClient: allocator 与 initDefaultClient 记录的不一致。" ++
-                "默认客户端是线程局部单例，allocator 在首次初始化时固定，之后不可更换；" ++
-                "请始终用同一个 allocator 调用，或先 deinitDefaultClient() 再重新初始化。");
+        if (!sameAllocator(state.allocator, allocator)) {
+            if (state.strict) {
+                @panic("util.http.getDefaultClient: allocator 与 initDefaultClient 记录的不一致。" ++
+                    "默认客户端是线程局部单例，allocator 在首次初始化时固定，之后不可更换；" ++
+                    "请始终用同一个 allocator 调用，或先 deinitDefaultClient() 再重新初始化。");
+            }
+            // 懒初始化：调用方常传请求级 arena（请求结束即释放）。
+            // 跨请求存活的内部结构已固定用 `stable_allocator`，这里只把
+            // **响应体分配器**切到本次调用方的 allocator，避免在已释放的 arena 上分配。
+            state.client.allocator = allocator;
+            state.allocator = allocator;
         }
         return &state.client;
     }
@@ -353,6 +360,10 @@ pub fn deinitDefaultClient() void {
 ///
 /// **可注入 transport**：通过 `setTransport` 注入自定义实现，便于单元测试
 /// 不发起真实 HTTP 调用。默认 transport 使用 `std.http.Client`。
+/// 进程级稳定分配器：只给跨请求存活的结构（连接池 / TLS 缓冲 / 超时状态）用，
+/// 与调用方传入的（可能是请求级 arena）分配器解耦。
+const stable_allocator: std.mem.Allocator = std.heap.page_allocator;
+
 pub const HttpClient = struct {
     /// 内部 `std.http.Client`。
     ///
@@ -469,8 +480,13 @@ pub const HttpClient = struct {
     /// 即同步阻塞模式。如果将来要支持并发，应在此处允许传入 `std.Io`。
     pub fn init(allocator: std.mem.Allocator) HttpClient {
         return .{
+            // `inner` 的分配器必须与调用方生命周期解耦：连接池、TLS 缓冲、
+            // 请求/响应头都跨请求存活。调用方常传请求级 arena，请求结束即释放，
+            // 若跟着 arena 走，下一次请求就会在已释放内存上分配
+            // （实测 0x5555… 毒值：findConnection 里 connection.protocol segfault）。
+            // 响应体仍按 `self.allocator`（调用方）分配，由调用方释放。
             .inner = .{
-                .allocator = allocator,
+                .allocator = stable_allocator,
                 .io = default_io.io(),
             },
             .allocator = allocator,
@@ -484,7 +500,9 @@ pub const HttpClient = struct {
     pub fn deinit(self: *HttpClient) void {
         self.inner.deinit();
         if (self._timeout_state) |state| {
-            self.allocator.destroy(state);
+            // 状态与 `inner` 同属进程级生命周期，不能用调用方 allocator 释放
+            // （调用方可能是已失效的请求级 arena）。
+            stable_allocator.destroy(state);
             self._timeout_state = null;
         }
     }
@@ -1329,8 +1347,8 @@ const TimedRequest = struct {
 /// "没有超时"）。
 fn beginTimedRequest(self: *HttpClient) !TimedRequest {
     if (self._timeout_state == null) {
-        const state = try self.allocator.create(TimeoutState);
-        state.init(default_io.io(), self.allocator, self.connect_timeout_ms, self.read_timeout_ms);
+        const state = try stable_allocator.create(TimeoutState);
+        state.init(default_io.io(), stable_allocator, self.connect_timeout_ms, self.read_timeout_ms);
         self._timeout_state = state;
     }
     const state = self._timeout_state.?;
@@ -2496,9 +2514,9 @@ test "initDefaultClient 幂等，allocator 不一致返回 AllocatorMismatch" {
     try std.testing.expect(defaultClientAllocatorMatches(b));
 }
 
-test "getDefaultClient 懒初始化沿用首个 allocator，可用校验函数发现不一致" {
-    var buf_a: [256]u8 = undefined;
-    var buf_b: [256]u8 = undefined;
+test "getDefaultClient 懒初始化：allocator 跟随调用方，内部结构不挂调用方分配器" {
+    var buf_a: [4 * 1024]u8 = undefined;
+    var buf_b: [4 * 1024]u8 = undefined;
     var fba_a = std.heap.FixedBufferAllocator.init(&buf_a);
     var fba_b = std.heap.FixedBufferAllocator.init(&buf_b);
     const a = fba_a.allocator();
@@ -2506,14 +2524,16 @@ test "getDefaultClient 懒初始化沿用首个 allocator，可用校验函数�
     defer deinitDefaultClient();
     deinitDefaultClient();
 
-    const first = getDefaultClient(a);
-    // 历史宽容语义：懒初始化（未经 initDefaultClient）后传别的 allocator 不 panic，
-    // 仍返回同一实例（分配继续走首个 allocator）。
-    const second = getDefaultClient(b);
-    try std.testing.expect(first == second);
-    // 但通过校验函数可以立刻发现"传错 allocator"。
-    try std.testing.expect(defaultClientAllocatorMatches(a));
-    try std.testing.expect(!defaultClientAllocatorMatches(b));
+    _ = getDefaultClient(a);
+    // 懒初始化：换 allocator 不重建实例，但会把**响应体分配器**切到新 allocator。
+    // 跨请求存活的结构（连接池 / TLS / 超时状态）已固定用 stable_allocator，
+    // 因此调用方 arena 释放后不会留下悬垂（旧语义会在已释放 arena 上分配）。
+    _ = getDefaultClient(b);
+    try std.testing.expect(defaultClientAllocatorMatches(b));
+    try std.testing.expect(!defaultClientAllocatorMatches(a));
+    // 同一 allocator 连续取保持幂等。
+    _ = getDefaultClient(b);
+    try std.testing.expect(defaultClientAllocatorMatches(b));
 }
 
 test "sameAllocator 对无状态单例只比 vtable，不触碰 undefined 的 ptr" {
